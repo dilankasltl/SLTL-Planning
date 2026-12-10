@@ -94,21 +94,21 @@ export function App() {
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 bg-slate-950 text-white border-b border-slate-800 shadow-sm">
+      <header className="sticky top-0 z-40 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 text-white border-b border-slate-800/90 shadow-md">
         <div className="max-w-[1700px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-xl bg-amber-500 text-slate-950 font-black flex items-center justify-center text-sm tracking-tight">
+            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-slate-950 font-black flex items-center justify-center text-sm tracking-tight shadow-sm">
               SLTL
             </div>
             <div>
               <h1 className="text-base sm:text-lg font-bold leading-tight tracking-tight">
                 SLTL Order Balance &amp; Production Planning
               </h1>
-              <div className="flex items-center gap-2 text-xs text-slate-400">
+              <div className="flex items-center gap-2 text-xs text-slate-400 mt-0.5">
                 {isAdmin ? (
                   <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
                     <ShieldCheck className="w-3.5 h-3.5" />
-                    Logged in as {user.displayName} (Admin)
+                    Logged in as {user.displayName} (Planner Admin)
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-slate-400">
@@ -205,8 +205,12 @@ export function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-[1700px] w-full mx-auto px-4 sm:px-6 py-5">
         {error && (
-          <div className="mb-4 rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-sm text-red-700">
-            {error}
+          <div className="mb-4 rounded-2xl bg-red-50 border border-red-200 px-4 py-3.5 text-sm text-red-800 shadow-xs flex items-start gap-2.5">
+            <span className="inline-block h-2 w-2 rounded-full bg-red-500 mt-1.5 shrink-0" />
+            <div>
+              <div className="font-semibold">Connection Error</div>
+              <div className="text-xs text-red-700 mt-0.5">{error}</div>
+            </div>
           </div>
         )}
 

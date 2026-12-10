@@ -21,7 +21,12 @@ app.use(async (_req, res, next) => {
     next();
   } catch (err) {
     console.error('DB connection error:', err);
-    res.status(500).json({ error: 'Database connection failed' });
+    const msg = err?.message || 'Unknown error';
+    const isMissingEnv = msg.includes('MONGODB_URI');
+    const hint = isMissingEnv
+      ? 'MONGODB_URI environment variable is missing in Vercel Project Settings.'
+      : `Database connection failed (${err?.name || 'Error'}). If on Vercel, add MONGODB_URI to Environment Variables and allow 0.0.0.0/0 in MongoDB Atlas Network Access.`;
+    res.status(500).json({ error: hint });
   }
 });
 
