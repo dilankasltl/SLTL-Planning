@@ -53,7 +53,7 @@ export function UploadWorkOrderModal({
 
   // Picker modal state for changing/picking a row's tyre
   const [pickingRowIdx, setPickingRowIdx] = useState<number | null>(null);
-  const [pickerScope, setPickerScope] = useState<'same_size' | 'all'>('same_size');
+  const [pickerScope, setPickerScope] = useState<'size_type' | 'same_size' | 'all'>('size_type');
   const [pickerSearch, setPickerSearch] = useState('');
 
   // Quick-add new Master tyre modal state
@@ -68,10 +68,12 @@ export function UploadWorkOrderModal({
   const pickerResults = useMemo(() => {
     if (pickingRowIdx === null) return [];
     const rowMatch = matches[pickingRowIdx];
-    const baseList =
-      pickerScope === 'same_size' && rowMatch && rowMatch.sameSizeTyres.length > 0
-        ? rowMatch.sameSizeTyres
-        : tyres;
+    let baseList = tyres;
+    if (pickerScope === 'size_type' && rowMatch) {
+      baseList = rowMatch.sameSizeAndTypeTyres;
+    } else if (pickerScope === 'same_size' && rowMatch) {
+      baseList = rowMatch.sameSizeTyres;
+    }
 
     const q = pickerSearch.trim().toUpperCase();
     if (!q) {
@@ -99,7 +101,7 @@ export function UploadWorkOrderModal({
     setParseError('');
     setSaveError('');
     setPickingRowIdx(null);
-    setPickerScope('same_size');
+    setPickerScope('size_type');
     setPickerSearch('');
     setNewTyreRowIdx(null);
   }
@@ -480,31 +482,45 @@ export function UploadWorkOrderModal({
                                   </div>
                                 ) : (
                                   <div className="space-y-1.5">
-                                    <div className="text-red-700 font-semibold">
-                                      Not Matched — select matching {m.sizeDimensionLabel} tyre:
-                                    </div>
-                                    {m.sameSizeTyres.length > 0 && (
-                                      <select
-                                        defaultValue=""
-                                        onChange={(e) => {
-                                          const picked = m.sameSizeTyres.find(
-                                            (t) => t._id === e.target.value
-                                          );
-                                          if (picked) selectTyreForRow(idx, picked, 'manual');
-                                        }}
-                                        className="w-full max-w-md rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none"
-                                      >
-                                        <option value="" disabled>
-                                          -- Select from {m.sameSizeTyres.length} {m.sizeDimensionLabel} tyres --
-                                        </option>
-                                        {m.sameSizeTyres.map((t) => (
-                                          <option key={t._id} value={t._id}>
-                                            {t.tyreName} (PID: {t.pid || '-'} | {t.comType || '-'} |{' '}
-                                            {t.greenTyreWeight} kg)
-                                          </option>
-                                        ))}
-                                      </select>
-                                    )}
+                                    {(() => {
+                                      const quickList =
+                                        m.sameSizeAndTypeTyres.length > 0
+                                          ? m.sameSizeAndTypeTyres
+                                          : m.sameSizeTyres;
+                                      const quickLabel =
+                                        m.sameSizeAndTypeTyres.length > 0
+                                          ? `${m.sizeDimensionLabel} + ${m.row.type}`
+                                          : m.sizeDimensionLabel;
+                                      return (
+                                        <>
+                                          <div className="text-red-700 font-semibold">
+                                            Not Matched — select matching {quickLabel} tyre:
+                                          </div>
+                                          {quickList.length > 0 && (
+                                            <select
+                                              defaultValue=""
+                                              onChange={(e) => {
+                                                const picked = quickList.find(
+                                                  (t) => t._id === e.target.value
+                                                );
+                                                if (picked) selectTyreForRow(idx, picked, 'manual');
+                                              }}
+                                              className="w-full max-w-md rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none"
+                                            >
+                                              <option value="" disabled>
+                                                -- Select from {quickList.length} {quickLabel} tyres --
+                                              </option>
+                                              {quickList.map((t) => (
+                                                <option key={t._id} value={t._id}>
+                                                  {t.tyreName} (PID: {t.pid || '-'} | {t.comType || '-'} |{' '}
+                                                  {t.greenTyreWeight} kg)
+                                                </option>
+                                              ))}
+                                            </select>
+                                          )}
+                                        </>
+                                      );
+                                    })()}
                                   </div>
                                 )}
                               </td>
@@ -515,15 +531,25 @@ export function UploadWorkOrderModal({
                                     onClick={() => {
                                       setPickingRowIdx(idx);
                                       setPickerScope(
-                                        m.sameSizeTyres.length > 0 ? 'same_size' : 'all'
+                                        m.sameSizeAndTypeTyres.length > 0
+                                          ? 'size_type'
+                                          : m.sameSizeTyres.length > 0
+                                            ? 'same_size'
+                                            : 'all'
                                       );
                                       setPickerSearch('');
                                     }}
                                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
                                   >
-                                    {m.matchedTyre
-                                      ? `Change${m.sameSizeTyres.length ? ` (${m.sameSizeTyres.length})` : ''}`
-                                      : `Browse (${m.sameSizeTyres.length})`}
+                                    {(() => {
+                                      const cnt =
+                                        m.sameSizeAndTypeTyres.length > 0
+                                          ? m.sameSizeAndTypeTyres.length
+                                          : m.sameSizeTyres.length;
+                                      return m.matchedTyre
+                                        ? `Change${cnt ? ` (${cnt})` : ''}`
+                                        : `Browse (${cnt})`;
+                                    })()}
                                   </button>
                                   {!m.matchedTyre && (
                                     <button
@@ -607,6 +633,17 @@ export function UploadWorkOrderModal({
                 <div className="inline-flex rounded-lg bg-slate-200 p-0.5 text-xs">
                   <button
                     type="button"
+                    onClick={() => setPickerScope('size_type')}
+                    className={`rounded-md px-3 py-1 font-semibold transition ${
+                      pickerScope === 'size_type'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Size + Type ({activePickerRow.sameSizeAndTypeTyres.length})
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPickerScope('same_size')}
                     className={`rounded-md px-3 py-1 font-semibold transition ${
                       pickerScope === 'same_size'
@@ -625,7 +662,7 @@ export function UploadWorkOrderModal({
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    All Master Tyres ({tyres.length})
+                    All ({tyres.length})
                   </button>
                 </div>
 

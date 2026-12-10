@@ -38,6 +38,7 @@ export interface RowMatchResult {
   signature: string;
   sizeDimensionLabel: string;
   sameSizeTyres: TyreMasterDto[];
+  sameSizeAndTypeTyres: TyreMasterDto[];
   matchedTyre: TyreMasterDto | null;
   confidence: 'high' | 'none';
   matchType: 'exact' | 'fuzzy' | 'manual' | 'new_tyre';
@@ -378,6 +379,35 @@ function scoreMasterCandidate(
   return { score, reasons };
 }
 
+function matchesWoType(
+  tyre: TyreMasterDto,
+  parsed: ParsedMasterComponents,
+  woTypeRaw: string
+): boolean {
+  const woType = cleanToken(woTypeRaw);
+  if (!woType) return true;
+  const typeBase = woType.replace(/[X4]$/, '');
+  const typeBaseAlt2 = typeBase.endsWith('3') ? `${typeBase.slice(0, -1)}2` : '';
+  const comUpper = cleanToken(tyre.comType);
+  const tNameUpper = tyre.tyreName.toUpperCase();
+
+  if (parsed.type && (parsed.type === woType || parsed.type === typeBase)) {
+    return true;
+  }
+  if (
+    comUpper === woType ||
+    comUpper === typeBase ||
+    (typeBaseAlt2 && comUpper === typeBaseAlt2)
+  ) {
+    return true;
+  }
+  const escWo = woType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`(?<![A-Z0-9])${escWo}(?![A-Z0-9])`).test(tNameUpper)) {
+    return true;
+  }
+  return false;
+}
+
 export function matchWorkOrderRows(
   rows: ParsedWoRow[],
   tyres: TyreMasterDto[],
@@ -393,8 +423,13 @@ export function matchWorkOrderRows(
     const signature = buildRowSignature(row);
     const { dimPart, dimVariants } = extractSizeCore(row.size);
 
-    // Find ALL tyres in Master matching this tyre's size (so user can easily pick if unmatched)
-    const sameSizeScored: MatchCandidate[] = [];
+    // Find ALL tyres in Master matching this tyre's size (and also Size + Type)
+    const sameSizeScored: {
+      tyre: TyreMasterDto;
+      score: number;
+      reason: string;
+      typeMatched: boolean;
+    }[] = [];
     for (const { tyre, compactName, parsed } of parsedCache) {
       if (!matchesSizePrefix(compactName, dimVariants)) continue;
       const { score, reasons } = scoreMasterCandidate(row, tyre, parsed);
@@ -402,11 +437,15 @@ export function matchWorkOrderRows(
         tyre,
         score,
         reason: reasons.join(', ') || `Size ${dimPart}`,
+        typeMatched: matchesWoType(tyre, parsed, row.type),
       });
     }
 
     sameSizeScored.sort((a, b) => b.score - a.score);
     const sameSizeTyres = sameSizeScored.map((s) => s.tyre);
+    const sameSizeAndTypeTyres = sameSizeScored
+      .filter((s) => s.typeMatched)
+      .map((s) => s.tyre);
     const top = sameSizeScored.slice(0, 12);
     const best = top[0];
 
@@ -416,6 +455,7 @@ export function matchWorkOrderRows(
         signature,
         sizeDimensionLabel: dimPart || row.size,
         sameSizeTyres: [],
+        sameSizeAndTypeTyres: [],
         matchedTyre: null,
         confidence: 'none',
         matchType: 'manual',
@@ -441,6 +481,7 @@ export function matchWorkOrderRows(
         signature,
         sizeDimensionLabel: dimPart || row.size,
         sameSizeTyres,
+        sameSizeAndTypeTyres,
         matchedTyre: best.tyre,
         confidence: 'high',
         matchType: best.score >= 95 ? 'exact' : 'fuzzy',
@@ -450,16 +491,22 @@ export function matchWorkOrderRows(
       };
     }
 
-    // Otherwise clearly mark as NOT MATCHED (matchedTyre = null) and let user pick from sameSizeTyres!
+    // Otherwise clearly mark as NOT MATCHED (matchedTyre = null) and let user pick!
     const missingParts: string[] = [];
     if (!edcMatchedInBest) missingParts.push(`EDC ${edcNum}`);
     if (closeTie) missingParts.push('multiple close variants');
+
+    const preferredCount =
+      sameSizeAndTypeTyres.length > 0
+        ? sameSizeAndTypeTyres.length
+        : sameSizeTyres.length;
 
     return {
       row,
       signature,
       sizeDimensionLabel: dimPart || row.size,
       sameSizeTyres,
+      sameSizeAndTypeTyres,
       matchedTyre: null,
       confidence: 'none',
       matchType: 'manual',
@@ -467,8 +514,8 @@ export function matchWorkOrderRows(
       candidates: top,
       reason:
         missingParts.length > 0
-          ? `Not Matched (${missingParts.join(', ')}) — select from ${sameSizeTyres.length} size match(es)`
-          : `Not Matched — select from ${sameSizeTyres.length} ${dimPart} tyres`,
+          ? `Not Matched (${missingParts.join(', ')}) — ${preferredCount} Size+Type match(es)`
+          : `Not Matched — ${preferredCount} matching option(s)`,
     };
   });
 }
