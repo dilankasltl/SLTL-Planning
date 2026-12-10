@@ -3,6 +3,7 @@ import cors from 'cors';
 import bcrypt from 'bcryptjs';
 import { connectDB } from '../server/lib/db.js';
 import { ensureDefaultAdmin, requireAuth, signToken } from '../server/lib/auth.js';
+import { normalizeComType } from '../server/lib/normalize.js';
 import { User } from '../server/models/User.js';
 import { TyreMaster } from '../server/models/TyreMaster.js';
 import { WorkOrder } from '../server/models/WorkOrder.js';
@@ -154,7 +155,7 @@ app.post('/api/tyres', requireAuth, async (req, res) => {
       category: String(category || '').trim().toUpperCase(),
       greenTyreWeight: Number(greenTyreWeight) || 0,
       curingTime: String(curingTime || '').trim(),
-      comType: String(comType || '').trim().toUpperCase(),
+      comType: normalizeComType(comType),
       tyreName: cleanName,
       normalizedKey: normalizeKey(cleanName),
       rowOrder: nextOrder,
@@ -176,7 +177,7 @@ app.patch('/api/tyres/:id', requireAuth, async (req, res) => {
     if (category !== undefined) update.category = String(category).trim().toUpperCase();
     if (greenTyreWeight !== undefined) update.greenTyreWeight = Number(greenTyreWeight) || 0;
     if (curingTime !== undefined) update.curingTime = String(curingTime).trim();
-    if (comType !== undefined) update.comType = String(comType).trim().toUpperCase();
+    if (comType !== undefined) update.comType = normalizeComType(comType);
     if (tyreName !== undefined) {
       update.tyreName = String(tyreName).trim();
       update.normalizedKey = normalizeKey(update.tyreName);

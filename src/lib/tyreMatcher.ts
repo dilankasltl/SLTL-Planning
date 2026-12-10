@@ -134,7 +134,7 @@ export function parseMasterTyreName(
   return {
     size: '',
     rim: '',
-    type: cleanToken(comType),
+    type: '',
     brand: parenBrand ? parenBrand[1].trim() : '',
     sidewall: '',
     edc,

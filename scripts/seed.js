@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
 import { connectDB } from '../server/lib/db.js';
+import { normalizeComType } from '../server/lib/normalize.js';
 import { User } from '../server/models/User.js';
 import { TyreMaster } from '../server/models/TyreMaster.js';
 import { AppSettings } from '../server/models/AppSettings.js';
@@ -69,7 +70,7 @@ async function main() {
       category: String(t.category ?? '').trim().toUpperCase(),
       greenTyreWeight: Number(t.greenTyreWeight) || 0,
       curingTime: String(t.curingTime ?? '').trim(),
-      comType: String(t.comType ?? '').trim().toUpperCase(),
+      comType: normalizeComType(t.comType),
       tyreName: String(t.tyreName ?? '').trim(),
       normalizedKey: normalizeKey(t.tyreName),
       rowOrder: Number(t.rowOrder) || idx + 1,
