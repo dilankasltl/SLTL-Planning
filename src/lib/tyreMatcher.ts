@@ -24,6 +24,15 @@ export interface MatchCandidate {
   reason: string;
 }
 
+export interface ParsedMasterComponents {
+  size: string;
+  rim: string;
+  type: string;
+  brand: string;
+  sidewall: string;
+  edc: string;
+}
+
 export interface RowMatchResult {
   row: ParsedWoRow;
   signature: string;
@@ -46,16 +55,14 @@ function compact(val: string): string {
     .replace(/[^A-Z0-9]/g, '');
 }
 
-export function buildRowSignature(row: ParsedWoRow): string {
-  return [
-    compact(row.size),
-    formatRimVariants(row.rim)[0] || '',
-    compact(row.edc),
-    compact(row.platform),
-    compact(row.type),
-    compact(row.brand),
-    compact(row.sidewall),
-  ].join('|');
+function normalizeRimNum(rimRaw: string): string {
+  const r = cleanToken(rimRaw);
+  if (!r) return '';
+  const n = Number(r);
+  if (!Number.isNaN(n) && n > 0) {
+    return n.toFixed(2);
+  }
+  return r;
 }
 
 function formatRimVariants(rimRaw: string): string[] {
@@ -63,11 +70,86 @@ function formatRimVariants(rimRaw: string): string[] {
   if (!r) return [];
   const num = Number(r);
   if (!Number.isNaN(num) && num > 0) {
-    const fixed2 = num.toFixed(2);
-    const trimmed = String(num);
-    return Array.from(new Set([fixed2, trimmed, r]));
+    return Array.from(new Set([num.toFixed(2), String(num), r]));
   }
   return [r];
+}
+
+function extractEdcNumber(edcRaw: string): string {
+  const cleaned = cleanToken(edcRaw);
+  if (!cleaned) return '';
+  const m = cleaned.match(/(\d+)/);
+  return m ? m[1] : cleaned;
+}
+
+/**
+ * Parse a Master Tyre Name into structured parts:
+ * - SRT example: "10.00-20SM7.50-M12X-NUMA(FORTE)" ->
+ *   size="10.00-20SM", rim="7.50", type="M12X", brand="NUMA", sidewall="FORTE"
+ * - POB example: "36X14X30SMP(NUMA)" ->
+ *   size="36X14X30SM", rim="", type=comType("P5"), brand="NUMA", sidewall="P"
+ */
+export function parseMasterTyreName(
+  tyreName: string,
+  comType = ''
+): ParsedMasterComponents {
+  const raw = String(tyreName || '').trim().toUpperCase();
+  const edcMatch = raw.match(/\bEDC\s*([0-9A-Z]+)/);
+  const edc = edcMatch ? edcMatch[1] : '';
+
+  // 1. SRT / TLH structured pattern: <Size>[ ]<Tread> <Rim>-<Type>-<Brand>(<Sidewall>)
+  const srtMatch = raw.match(
+    /^([0-9./X-]+?\s*(?:LUG|SM|RIB|R4|ND|SAT|DTT|DIRECTIONAL))\s*([0-9]+(?:\.[0-9]+)?)\s*-\s*([A-Z0-9]+)\s*-\s*(.+)\(([^()]*)\)(.*)$/
+  );
+  if (srtMatch) {
+    const size = compact(srtMatch[1]);
+    const rim = normalizeRimNum(srtMatch[2]);
+    const type = srtMatch[3].trim();
+    let brand = srtMatch[4].trim();
+    let sidewall = srtMatch[5].trim();
+    const tail = srtMatch[6].trim();
+    // Handle patterns like "DTT(NITRO)PROTIRE" where brand is DTT and PROTIRE is trailing
+    if (brand === 'DTT' && tail) {
+      brand = `${brand} ${tail}`;
+    }
+    if (sidewall === '-') sidewall = '';
+    return { size, rim, type, brand, sidewall, edc };
+  }
+
+  // 2. POB / APW structured pattern: <Size>(SM|ML|SAT|APW)(XP|XD|P|D)?(<Brand>)[extras]
+  const pobMatch = raw.match(
+    /^([0-9/]+X[0-9/]+(?:X[0-9/]+)?)(SM|ML|SAT|APW)(XP|XD|P|D)?\(([^()]+)\)(.*)$/
+  );
+  if (pobMatch) {
+    const size = compact(`${pobMatch[1]}${pobMatch[2]}`);
+    const sidewall = (pobMatch[3] || '').trim();
+    const brand = pobMatch[4].trim();
+    const type = cleanToken(comType);
+    return { size, rim: '', type, brand, sidewall, edc };
+  }
+
+  // 3. Fallback generic extraction (SKS / PBB / SS / special)
+  const parenBrand = raw.match(/\(([^()]+)\)/);
+  return {
+    size: '',
+    rim: '',
+    type: cleanToken(comType),
+    brand: parenBrand ? parenBrand[1].trim() : '',
+    sidewall: '',
+    edc,
+  };
+}
+
+export function buildRowSignature(row: ParsedWoRow): string {
+  return [
+    compact(row.size),
+    normalizeRimNum(row.rim),
+    compact(row.edc),
+    compact(row.platform),
+    compact(row.type),
+    compact(row.brand),
+    compact(row.sidewall),
+  ].join('|');
 }
 
 function extractSizeCore(sizeRaw: string): {
@@ -89,41 +171,37 @@ function extractSizeCore(sizeRaw: string): {
   };
 }
 
-function extractEdcNumber(edcRaw: string): string {
-  const cleaned = cleanToken(edcRaw);
-  if (!cleaned) return '';
-  const m = cleaned.match(/(\d+)/);
-  return m ? m[1] : cleaned;
-}
-
 function scoreMasterCandidate(
   row: ParsedWoRow,
-  tyre: TyreMasterDto
+  tyre: TyreMasterDto,
+  parsedMaster: ParsedMasterComponents
 ): { score: number; reasons: string[] } {
   const tNameUpper = tyre.tyreName.toUpperCase();
   const tNameCompact = compact(tNameUpper);
   const comUpper = tyre.comType.toUpperCase();
 
-  const { dimPart, treadTokens, hasAer } = extractSizeCore(row.size);
+  const { fullCompact, dimPart, treadTokens, hasAer } = extractSizeCore(row.size);
   const dimCompact = compact(dimPart);
   const dimVariants = Array.from(
     new Set([
       dimCompact,
-      // 31X10-20 in WO vs 31X10X20 in Master
       dimCompact.replace(/^(\d+X\d+)(\d{2})$/, '$1X$2'),
       compact(dimPart.replace('-', 'X')),
     ])
   ).filter(Boolean);
 
-  // Fast filter: dimension prefix MUST match at least partially
-  const dimMatched = dimVariants.some((dv) => tNameCompact.startsWith(dv) || tNameCompact.includes(dv));
+  // Fast filter: dimension prefix MUST match
+  const dimMatched = dimVariants.some(
+    (dv) => tNameCompact.startsWith(dv) || tNameCompact.includes(dv)
+  );
   if (!dimMatched) {
     return { score: 0, reasons: [] };
   }
 
-  let score = 35;
-  const reasons: string[] = ['Size match'];
+  let score = 25;
+  const reasons: string[] = [];
 
+  const woRimNorm = normalizeRimNum(row.rim);
   const rimVariants = formatRimVariants(row.rim);
   const edcNum = extractEdcNumber(row.edc);
   const platform = cleanToken(row.platform);
@@ -131,72 +209,117 @@ function scoreMasterCandidate(
   const brand = cleanToken(row.brand);
   const sidewall = cleanToken(row.sidewall);
 
-  // 1. Check Type / Com Type
-  if (woType) {
-    const typeBase = woType.replace(/[X4]$/, '');
-    if (comUpper === woType || comUpper === typeBase) {
-      score += 20;
-      reasons.push(`ComType=${tyre.comType}`);
-    } else if (tNameUpper.includes(woType)) {
-      score += 18;
-      reasons.push(`Type=${woType}`);
-    } else if (comUpper && (comUpper.includes(typeBase) || typeBase.includes(comUpper))) {
-      score += 10;
-    } else {
-      score -= 18;
-    }
-  }
-
-  // 2. Check Brand
-  if (brand) {
-    if (tNameUpper.includes(`(${brand})`) || tNameUpper.includes(brand)) {
-      score += 18;
-      reasons.push(`Brand=${brand}`);
-    } else {
+  // 1. Structured Size check (e.g. "10.00-20SM" vs "10.00-20LUG")
+  if (parsedMaster.size) {
+    if (parsedMaster.size === fullCompact) {
+      score += 22;
+      reasons.push(`Size=${row.size}`);
+    } else if (parsedMaster.size.startsWith(dimCompact)) {
+      // Same dimension, different tread (e.g. SM vs LUG) -> strong penalty
       score -= 22;
     }
+  } else {
+    score += 10;
+    reasons.push('Size');
   }
 
-  // 3. Check Sidewall (POB uses P/D inside SMP/SMD; SRT uses (FORTE)/(PREMIUM))
+  // 2. Rim check (exact parsed rim first, boundary-aware fallback)
+  if (woRimNorm) {
+    if (parsedMaster.rim) {
+      if (parsedMaster.rim === woRimNorm) {
+        score += 18;
+        reasons.push(`Rim=${woRimNorm}`);
+      } else {
+        score -= 25;
+      }
+    } else if (rimVariants.length > 0) {
+      const rimMatched = rimVariants.some((rv) => {
+        const escaped = rv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?<![0-9.])${escaped}(?![0-9.])`).test(tNameUpper);
+      });
+      if (rimMatched) {
+        score += 14;
+        reasons.push(`Rim=${woRimNorm}`);
+      } else {
+        score -= 16;
+      }
+    }
+  }
+
+  // 3. Type / Com Type check (e.g. M12X vs M124, P5 vs P9)
+  if (woType) {
+    const typeBase = woType.replace(/[X4]$/, '');
+    if (parsedMaster.type && parsedMaster.type === woType) {
+      score += 22;
+      reasons.push(`Type=${woType}`);
+    } else if (comUpper === woType) {
+      score += 20;
+      reasons.push(`ComType=${tyre.comType}`);
+    } else if (
+      new RegExp(`(?<![A-Z0-9])${woType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Z0-9])`).test(
+        tNameUpper
+      )
+    ) {
+      score += 18;
+      reasons.push(`Type=${woType}`);
+    } else if (comUpper === typeBase) {
+      // Master Com type is base (e.g. M12) and parsed type didn't match exact suffix (e.g. M124 vs M12X)
+      if (parsedMaster.type && parsedMaster.type !== woType) {
+        score -= 10;
+      } else {
+        score += 12;
+      }
+    } else {
+      score -= 20;
+    }
+  }
+
+  // 4. Brand check (exact word/paren match preferred over substring like NUMA vs NUMAPRIME)
+  if (brand) {
+    const brandEsc = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const exactBrandRe = new RegExp(`(?<![A-Z0-9])${brandEsc}(?![A-Z0-9])`);
+    if (parsedMaster.brand === brand || exactBrandRe.test(parsedMaster.brand)) {
+      score += 20;
+      reasons.push(`Brand=${brand}`);
+    } else if (tNameUpper.includes(`(${brand})`) || exactBrandRe.test(tNameUpper)) {
+      score += 18;
+      reasons.push(`Brand=${brand}`);
+    } else if (tNameUpper.includes(brand)) {
+      score += 8;
+    } else {
+      score -= 24;
+    }
+  }
+
+  // 5. Sidewall check (e.g. FORTE, PREMIUM, P, D)
   if (sidewall) {
-    if (tNameUpper.includes(`(${sidewall})`)) {
-      score += 12;
+    if (parsedMaster.sidewall && parsedMaster.sidewall === sidewall) {
+      score += 18;
+      reasons.push(`Sidewall=${sidewall}`);
+    } else if (tNameUpper.includes(`(${sidewall})`)) {
+      score += 14;
       reasons.push(`Sidewall=${sidewall}`);
     } else if (
       platform === 'SM' &&
       (sidewall === 'P' || sidewall === 'D') &&
-      (tNameCompact.includes(`${dimCompact}${sidewall}`) ||
-        tNameUpper.includes(`SM${sidewall}`))
+      tNameUpper.includes(`SM${sidewall}`)
     ) {
       score += 14;
       reasons.push(`SM${sidewall}`);
-    } else if (tNameUpper.includes(sidewall)) {
-      score += 8;
+    } else if (parsedMaster.sidewall && parsedMaster.sidewall !== sidewall) {
+      score -= 18;
     } else {
       score -= 8;
     }
+  } else if (parsedMaster.sidewall && parsedMaster.sidewall !== '-') {
+    score -= 6;
   }
 
-  // 4. Check Rim (boundary-aware so "8" never matches "8.50")
-  if (rimVariants.length > 0) {
-    const rimMatched = rimVariants.some((rv) => {
-      const escaped = rv.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`(?<![0-9.])${escaped}(?![0-9.])`);
-      return re.test(tNameUpper);
-    });
-    if (rimMatched) {
-      score += 14;
-      reasons.push(`Rim=${rimVariants[0]}`);
-    } else {
-      score -= 16;
-    }
-  }
-
-  // 5. Check Platform / Tread tokens (LUG, SM, RIB, ND1 -> ND, R4)
+  // 6. Platform / Tread tokens (LUG, SM, RIB, ND1 -> ND, R4)
   if (platform) {
     const platAlt = platform === 'NU' ? 'LUG' : platform.replace(/\d+$/, '');
     if (tNameUpper.includes(platform) || (platAlt && tNameUpper.includes(platAlt))) {
-      score += 8;
+      score += 6;
     }
   }
   for (const tok of treadTokens) {
@@ -206,33 +329,35 @@ function scoreMasterCandidate(
     }
   }
 
-  // 6. Aperture check
+  // 7. Aperture check
   if (hasAer) {
     if (/APERTURE|APPERTURE/.test(tNameUpper) && !/WITHOUT\s*AP/.test(tNameUpper)) {
       score += 6;
     }
   }
 
-  // 7. EDC check (very important per user!)
+  // 8. EDC check
   if (edcNum) {
-    if (tNameUpper.includes(`EDC ${edcNum}`) || tNameUpper.includes(`EDC${edcNum}`)) {
-      score += 20;
+    if (
+      parsedMaster.edc === edcNum ||
+      tNameUpper.includes(`EDC ${edcNum}`) ||
+      tNameUpper.includes(`EDC${edcNum}`)
+    ) {
+      score += 22;
       reasons.push(`EDC ${edcNum}`);
     } else {
-      // Penalize heavily so unmatched EDC doesn't auto-commit silently
-      score -= 28;
+      score -= 32;
       reasons.push(`Missing EDC ${edcNum}`);
     }
-  } else if (tNameUpper.includes('EDC ')) {
-    // Master tyre is EDC-specific, but WO has no EDC
+  } else if (parsedMaster.edc || tNameUpper.includes('EDC ')) {
     score -= 15;
   }
 
-  // 8. Slight preference for clean exact POB/SRT names without extra notes unless needed
+  // 9. Slight tie-breakers
   if (tNameUpper.includes('NO GRADE MARK') && !row.remarks.toUpperCase().includes('GRADE')) {
     score -= 2;
   }
-  if (tNameUpper.includes('NM') && woType !== 'NM' && !woType.includes('N')) {
+  if (/\bNM\b/.test(tNameUpper) && woType !== 'NM' && !woType.includes('N')) {
     score -= 12;
   }
 
@@ -246,6 +371,10 @@ export function matchWorkOrderRows(
 ): RowMatchResult[] {
   const tyreById = new Map(tyres.map((t) => [t._id, t]));
   const aliasMap = new Map(aliases.map((a) => [a.signature, a]));
+  const parsedCache = tyres.map((t) => ({
+    tyre: t,
+    parsed: parseMasterTyreName(t.tyreName, t.comType),
+  }));
 
   return rows.map((row) => {
     const signature = buildRowSignature(row);
@@ -267,8 +396,8 @@ export function matchWorkOrderRows(
     }
 
     const scored: MatchCandidate[] = [];
-    for (const tyre of tyres) {
-      const { score, reasons } = scoreMasterCandidate(row, tyre);
+    for (const { tyre, parsed } of parsedCache) {
+      const { score, reasons } = scoreMasterCandidate(row, tyre, parsed);
       if (score >= 25) {
         scored.push({
           tyre,
@@ -300,9 +429,8 @@ export function matchWorkOrderRows(
       !hasEdc ||
       best.tyre.tyreName.toUpperCase().includes(extractEdcNumber(row.edc));
 
-    // Check if there's an ambiguous tie at the top
     const second = top[1];
-    const closeTie = second && best.score - second.score <= 3 && best.score < 92;
+    const closeTie = second && best.score - second.score <= 3 && best.score < 95;
 
     if (best.score >= 82 && edcMatchedInBest && !closeTie) {
       return {
@@ -310,7 +438,7 @@ export function matchWorkOrderRows(
         signature,
         matchedTyre: best.tyre,
         confidence: 'high',
-        matchType: best.score >= 92 ? 'exact' : 'fuzzy',
+        matchType: best.score >= 95 ? 'exact' : 'fuzzy',
         score: best.score,
         candidates: top,
         reason: best.reason,
