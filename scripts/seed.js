@@ -3,10 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bcrypt from 'bcryptjs';
-import { connectDB } from '../api/lib/db.js';
-import { User } from '../api/models/User.js';
-import { TyreMaster } from '../api/models/TyreMaster.js';
-import { AppSettings } from '../api/models/AppSettings.js';
+import { connectDB } from '../server/lib/db.js';
+import { User } from '../server/models/User.js';
+import { TyreMaster } from '../server/models/TyreMaster.js';
+import { AppSettings } from '../server/models/AppSettings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

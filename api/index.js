@@ -1,13 +1,13 @@
 import express from 'express';
 import cors from 'cors';
 import bcrypt from 'bcryptjs';
-import { connectDB } from './lib/db.js';
-import { ensureDefaultAdmin, requireAuth, signToken } from './lib/auth.js';
-import { User } from './models/User.js';
-import { TyreMaster } from './models/TyreMaster.js';
-import { WorkOrder } from './models/WorkOrder.js';
-import { TyreAlias } from './models/TyreAlias.js';
-import { AppSettings } from './models/AppSettings.js';
+import { connectDB } from '../server/lib/db.js';
+import { ensureDefaultAdmin, requireAuth, signToken } from '../server/lib/auth.js';
+import { User } from '../server/models/User.js';
+import { TyreMaster } from '../server/models/TyreMaster.js';
+import { WorkOrder } from '../server/models/WorkOrder.js';
+import { TyreAlias } from '../server/models/TyreAlias.js';
+import { AppSettings } from '../server/models/AppSettings.js';
 
 const app = express();
 

@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'sltl_planning_dev_secret_2026';
+const JWT_SECRET = process.env.JWT_SECRET || 'sltl_planning_jwt_secret_2026_x9k2m';
 
 export async function ensureDefaultAdmin() {
   const existing = await User.findOne({ username: /^avishka$/i });

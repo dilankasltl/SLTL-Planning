@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "concurrently -k \"npm:dev:api\" \"npm:dev:web\"",
     "dev:web": "vite",
-    "dev:api": "node api/dev.js",
+    "dev:api": "node scripts/dev-api.js",
     "build": "vite build",
     "preview": "vite preview",
     "seed": "node scripts/seed.js"
