@@ -13,7 +13,6 @@ import { parseWorkOrderExcel, type ParsedWorkOrder } from '../lib/woParser';
 import {
   matchWorkOrderRows,
   type TyreMasterDto,
-  type AliasDto,
   type RowMatchResult,
 } from '../lib/tyreMatcher';
 import { api, type WorkOrderDto } from '../lib/api';
@@ -47,14 +46,14 @@ export function UploadWorkOrderModal({
   const [revNo, setRevNo] = useState('00');
   const [preparedDate, setPreparedDate] = useState('');
   const [matches, setMatches] = useState<RowMatchResult[]>([]);
-  const [rememberMappings, setRememberMappings] = useState(true);
   const [fileName, setFileName] = useState('');
   const [parseError, setParseError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Picker modal state for changing a single row's match
+  // Picker modal state for changing/picking a row's tyre
   const [pickingRowIdx, setPickingRowIdx] = useState<number | null>(null);
+  const [pickerScope, setPickerScope] = useState<'same_size' | 'all'>('same_size');
   const [pickerSearch, setPickerSearch] = useState('');
 
   // Quick-add new Master tyre modal state
@@ -68,22 +67,24 @@ export function UploadWorkOrderModal({
 
   const pickerResults = useMemo(() => {
     if (pickingRowIdx === null) return [];
-    const q = pickerSearch.trim().toUpperCase();
     const rowMatch = matches[pickingRowIdx];
+    const baseList =
+      pickerScope === 'same_size' && rowMatch && rowMatch.sameSizeTyres.length > 0
+        ? rowMatch.sameSizeTyres
+        : tyres;
+
+    const q = pickerSearch.trim().toUpperCase();
     if (!q) {
-      const candIds = new Set(rowMatch?.candidates.map((c) => c.tyre._id) || []);
-      const topCands = rowMatch?.candidates.map((c) => c.tyre) || [];
-      const rest = tyres.filter((t) => !candIds.has(t._id)).slice(0, 40);
-      return [...topCands, ...rest];
+      return baseList.slice(0, 120);
     }
     const tokens = q.split(/\s+/).filter(Boolean);
-    return tyres
+    return baseList
       .filter((t) => {
         const hay = `${t.pid} ${t.tyreName} ${t.comType} ${t.category}`.toUpperCase();
         return tokens.every((tok) => hay.includes(tok));
       })
-      .slice(0, 60);
-  }, [pickingRowIdx, pickerSearch, matches, tyres]);
+      .slice(0, 100);
+  }, [pickingRowIdx, pickerScope, pickerSearch, matches, tyres]);
 
   if (!open) return null;
 
@@ -98,6 +99,7 @@ export function UploadWorkOrderModal({
     setParseError('');
     setSaveError('');
     setPickingRowIdx(null);
+    setPickerScope('same_size');
     setPickerSearch('');
     setNewTyreRowIdx(null);
   }
@@ -115,18 +117,14 @@ export function UploadWorkOrderModal({
     setFileName(file.name);
 
     try {
-      const [woData, aliasRes] = await Promise.all([
-        parseWorkOrderExcel(file),
-        api.getAliases().catch(() => ({ aliases: [] as AliasDto[] })),
-      ]);
-
+      const woData = await parseWorkOrderExcel(file);
       setParsed(woData);
       setWoNo(woData.woNo);
       setCustomerName(woData.customerName);
       setRevNo(woData.revNo || '00');
       setPreparedDate(woData.preparedDate || '');
 
-      const matched = matchWorkOrderRows(woData.sltlRows, tyres, aliasRes.aliases);
+      const matched = matchWorkOrderRows(woData.sltlRows, tyres);
       setMatches(matched);
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Failed to read Work Order Excel');
@@ -137,7 +135,11 @@ export function UploadWorkOrderModal({
     }
   }
 
-  function selectTyreForRow(rowIdx: number, tyre: TyreMasterDto, matchType: 'manual' | 'new_tyre' = 'manual') {
+  function selectTyreForRow(
+    rowIdx: number,
+    tyre: TyreMasterDto,
+    matchType: 'manual' | 'new_tyre' = 'manual'
+  ) {
     setMatches((prev) =>
       prev.map((m, i) =>
         i === rowIdx
@@ -147,7 +149,10 @@ export function UploadWorkOrderModal({
               confidence: 'high',
               matchType,
               score: 100,
-              reason: matchType === 'new_tyre' ? 'Added as new Master tyre' : 'Manually selected',
+              reason:
+                matchType === 'new_tyre'
+                  ? 'Added as new Master tyre'
+                  : 'Manually selected',
             }
           : m
       )
@@ -157,7 +162,6 @@ export function UploadWorkOrderModal({
   }
 
   const unmatchedCount = matches.filter((m) => !m.matchedTyre).length;
-  const reviewCount = matches.filter((m) => m.matchedTyre && m.confidence !== 'high').length;
 
   async function handleSave() {
     if (!parsed) return;
@@ -170,23 +174,15 @@ export function UploadWorkOrderModal({
       return;
     }
     if (unmatchedCount > 0) {
-      setSaveError(`Please match or add the ${unmatchedCount} unmatched tyre(s) before saving.`);
+      setSaveError(
+        `Please select a matching Master tyre (or add new) for the ${unmatchedCount} Not Matched item(s) before saving.`
+      );
       return;
     }
 
     setSaving(true);
     setSaveError('');
     try {
-      const learnAliases = rememberMappings
-        ? matches
-            .filter((m) => m.matchedTyre && (m.matchType === 'manual' || m.matchType === 'new_tyre' || m.confidence === 'medium'))
-            .map((m) => ({
-              signature: m.signature,
-              tyreMasterId: m.matchedTyre!._id,
-              tyreName: m.matchedTyre!.tyreName,
-            }))
-        : [];
-
       await api.saveWorkOrder({
         woNo: woNo.trim(),
         customerName: customerName.trim(),
@@ -207,7 +203,7 @@ export function UploadWorkOrderModal({
           rawRemarks: m.row.remarks,
           matchType: m.matchType,
         })),
-        learnAliases,
+        learnAliases: [],
       });
 
       resetState();
@@ -233,6 +229,8 @@ export function UploadWorkOrderModal({
         .filter(Boolean)
         .join(' ')
     : '';
+
+  const activePickerRow = pickingRowIdx !== null ? matches[pickingRowIdx] : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-5">
@@ -381,17 +379,11 @@ export function UploadWorkOrderModal({
                     SLTL Line Items &amp; Master Tyre Matching
                   </div>
                   <div className="flex items-center gap-3 text-xs">
-                    {unmatchedCount > 0 && (
+                    {unmatchedCount > 0 ? (
                       <span className="font-semibold text-red-600">
-                        {unmatchedCount} Unmatched
+                        {unmatchedCount} Not Matched
                       </span>
-                    )}
-                    {reviewCount > 0 && (
-                      <span className="font-semibold text-amber-700">
-                        {reviewCount} Needs Confirm
-                      </span>
-                    )}
-                    {unmatchedCount === 0 && reviewCount === 0 && (
+                    ) : (
                       <span className="font-semibold text-emerald-700">
                         All {matches.length} items matched!
                       </span>
@@ -408,27 +400,24 @@ export function UploadWorkOrderModal({
                     <table className="w-full text-xs">
                       <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                         <tr>
-                          <th className="py-2.5 px-3 text-left">WO Item (Size / Rim / EDC / Type / Brand / Sidewall)</th>
+                          <th className="py-2.5 px-3 text-left">
+                            WO Item (Size / Rim / EDC / Type / Brand / Sidewall)
+                          </th>
                           <th className="py-2.5 px-3 text-right">QTY</th>
                           <th className="py-2.5 px-3 text-left">Match Status</th>
-                          <th className="py-2.5 px-3 text-left">Matched Master Tyre (PID · Name · Wt)</th>
+                          <th className="py-2.5 px-3 text-left">
+                            Matched Master Tyre (PID · Name · Wt)
+                          </th>
                           <th className="py-2.5 px-3 text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {matches.map((m, idx) => {
-                          const isOk = m.matchedTyre && m.confidence === 'high';
-                          const isMed = m.matchedTyre && m.confidence === 'medium';
+                          const isOk = Boolean(m.matchedTyre);
                           return (
                             <tr
                               key={idx}
-                              className={
-                                !m.matchedTyre
-                                  ? 'bg-red-50/50'
-                                  : isMed
-                                    ? 'bg-amber-50/50'
-                                    : 'bg-white'
-                              }
+                              className={!isOk ? 'bg-red-50/60' : 'bg-white'}
                             >
                               <td className="py-2.5 px-3">
                                 <div className="font-semibold text-slate-900">
@@ -455,23 +444,18 @@ export function UploadWorkOrderModal({
                               </td>
                               <td className="py-2.5 px-3">
                                 {isOk ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 font-semibold text-emerald-800">
                                     <CheckCircle2 className="w-3.5 h-3.5" />
-                                    {m.matchType === 'alias'
-                                      ? 'Saved Rule'
-                                      : m.matchType === 'new_tyre'
-                                        ? 'New Tyre'
+                                    {m.matchType === 'new_tyre'
+                                      ? 'New Tyre'
+                                      : m.matchType === 'manual'
+                                        ? 'Selected'
                                         : 'Matched'}
                                   </span>
-                                ) : isMed ? (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
-                                    <AlertTriangle className="w-3.5 h-3.5" />
-                                    Confirm
-                                  </span>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-800">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 font-semibold text-red-800">
                                     <AlertTriangle className="w-3.5 h-3.5" />
-                                    Unmatched
+                                    Not Matched
                                   </span>
                                 )}
                                 <div className="text-[11px] text-slate-500 mt-0.5">{m.reason}</div>
@@ -483,7 +467,10 @@ export function UploadWorkOrderModal({
                                       {m.matchedTyre.tyreName}
                                     </div>
                                     <div className="text-slate-500 mt-0.5">
-                                      PID: <span className="font-mono">{m.matchedTyre.pid || '-'}</span>{' '}
+                                      PID:{' '}
+                                      <span className="font-mono">
+                                        {m.matchedTyre.pid || '-'}
+                                      </span>{' '}
                                       · Com: {m.matchedTyre.comType || '-'} · Green Wt:{' '}
                                       <strong>{m.matchedTyre.greenTyreWeight} kg</strong> · Req Wt:{' '}
                                       <strong>
@@ -492,32 +479,63 @@ export function UploadWorkOrderModal({
                                     </div>
                                   </div>
                                 ) : (
-                                  <span className="text-red-600 font-medium">
-                                    Pick a Master tyre or add as new
-                                  </span>
+                                  <div className="space-y-1.5">
+                                    <div className="text-red-700 font-semibold">
+                                      Not Matched — select matching {m.sizeDimensionLabel} tyre:
+                                    </div>
+                                    {m.sameSizeTyres.length > 0 && (
+                                      <select
+                                        defaultValue=""
+                                        onChange={(e) => {
+                                          const picked = m.sameSizeTyres.find(
+                                            (t) => t._id === e.target.value
+                                          );
+                                          if (picked) selectTyreForRow(idx, picked, 'manual');
+                                        }}
+                                        className="w-full max-w-md rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-blue-600 focus:outline-none"
+                                      >
+                                        <option value="" disabled>
+                                          -- Select from {m.sameSizeTyres.length} {m.sizeDimensionLabel} tyres --
+                                        </option>
+                                        {m.sameSizeTyres.map((t) => (
+                                          <option key={t._id} value={t._id}>
+                                            {t.tyreName} (PID: {t.pid || '-'} | {t.comType || '-'} |{' '}
+                                            {t.greenTyreWeight} kg)
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+                                  </div>
                                 )}
                               </td>
-                              <td className="py-2.5 px-3 text-right whitespace-nowrap space-x-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setPickingRowIdx(idx);
-                                    setPickerSearch('');
-                                  }}
-                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-100"
-                                >
-                                  {m.matchedTyre ? 'Change' : 'Pick Tyre'}
-                                </button>
-                                {!m.matchedTyre && (
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => setNewTyreRowIdx(idx)}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white hover:bg-emerald-700"
+                                    onClick={() => {
+                                      setPickingRowIdx(idx);
+                                      setPickerScope(
+                                        m.sameSizeTyres.length > 0 ? 'same_size' : 'all'
+                                      );
+                                      setPickerSearch('');
+                                    }}
+                                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
                                   >
-                                    <Plus className="w-3.5 h-3.5" />
-                                    Add New
+                                    {m.matchedTyre
+                                      ? `Change${m.sameSizeTyres.length ? ` (${m.sameSizeTyres.length})` : ''}`
+                                      : `Browse (${m.sameSizeTyres.length})`}
                                   </button>
-                                )}
+                                  {!m.matchedTyre && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setNewTyreRowIdx(idx)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
+                                    >
+                                      <Plus className="w-3.5 h-3.5" />
+                                      Add New
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -527,16 +545,6 @@ export function UploadWorkOrderModal({
                   </div>
                 )}
               </div>
-
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberMappings}
-                  onChange={(e) => setRememberMappings(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
-                />
-                Remember manual/EDC tyre mappings automatically for future Work Orders
-              </label>
             </>
           )}
 
@@ -572,15 +580,16 @@ export function UploadWorkOrderModal({
       </div>
 
       {/* Master Tyre Picker Sub-Modal */}
-      {pickingRowIdx !== null && (
+      {pickingRowIdx !== null && activePickerRow && (
         <div className="fixed inset-0 z-[55] flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-2xl max-h-[80vh] rounded-2xl bg-white shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+          <div className="w-full max-w-2xl max-h-[82vh] rounded-2xl bg-white shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between">
               <div>
                 <h4 className="text-sm font-semibold">Select Master Tyre</h4>
                 <p className="text-xs text-slate-400">
-                  For: {matches[pickingRowIdx]?.row.size} · {matches[pickingRowIdx]?.row.type} ·{' '}
-                  {matches[pickingRowIdx]?.row.brand}
+                  WO Row: {activePickerRow.row.size} · Rim: {activePickerRow.row.rim || '-'} ·{' '}
+                  {activePickerRow.row.edc || '-'} · Type: {activePickerRow.row.type || '-'} ·{' '}
+                  Brand: {activePickerRow.row.brand || '-'}
                 </p>
               </div>
               <button
@@ -591,49 +600,89 @@ export function UploadWorkOrderModal({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-3 border-b border-slate-200 flex items-center gap-2 bg-slate-50">
-              <Search className="w-4 h-4 text-slate-400 ml-1" />
-              <input
-                type="text"
-                autoFocus
-                value={pickerSearch}
-                onChange={(e) => setPickerSearch(e.target.value)}
-                placeholder="Search all 4,000+ tyres by PID, Tyre Name, or Com Type..."
-                className="flex-1 bg-transparent text-sm focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  const rowIdx = pickingRowIdx;
-                  setPickingRowIdx(null);
-                  setNewTyreRowIdx(rowIdx);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                New Tyre
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-              {pickerResults.map((t) => (
+
+            {/* Scope Tabs: Same Size vs All Master */}
+            <div className="px-4 pt-3 pb-2 border-b border-slate-200 bg-slate-50 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="inline-flex rounded-lg bg-slate-200 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPickerScope('same_size')}
+                    className={`rounded-md px-3 py-1 font-semibold transition ${
+                      pickerScope === 'same_size'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Size {activePickerRow.sizeDimensionLabel} ({activePickerRow.sameSizeTyres.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPickerScope('all')}
+                    className={`rounded-md px-3 py-1 font-semibold transition ${
+                      pickerScope === 'all'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    All Master Tyres ({tyres.length})
+                  </button>
+                </div>
+
                 <button
-                  key={t._id}
                   type="button"
-                  onClick={() => selectTyreForRow(pickingRowIdx, t, 'manual')}
-                  className="w-full text-left px-4 py-2.5 hover:bg-blue-50 transition flex items-center justify-between gap-3"
+                  onClick={() => {
+                    const rowIdx = pickingRowIdx;
+                    setPickingRowIdx(null);
+                    setNewTyreRowIdx(rowIdx);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
-                  <div>
-                    <div className="text-xs font-semibold text-slate-900">{t.tyreName}</div>
-                    <div className="text-[11px] text-slate-500">
-                      PID: {t.pid || '-'} · Cat: {t.category || '-'} · Com: {t.comType || '-'} ·
-                      CT: {t.curingTime || '-'}
-                    </div>
-                  </div>
-                  <div className="text-xs font-bold text-slate-700 shrink-0">
-                    {t.greenTyreWeight} kg
-                  </div>
+                  <Plus className="w-3.5 h-3.5" />
+                  Add New Tyre
                 </button>
-              ))}
+              </div>
+
+              <div className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-1.5">
+                <Search className="w-4 h-4 text-slate-400" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={pickerSearch}
+                  onChange={(e) => setPickerSearch(e.target.value)}
+                  placeholder="Filter by PID, Tyre Name, Com Type, EDC..."
+                  className="flex-1 bg-transparent text-sm focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {pickerResults.length === 0 ? (
+                <div className="py-10 text-center text-sm text-slate-500">
+                  No tyres found. Switch to &ldquo;All Master Tyres&rdquo; or click &ldquo;Add New
+                  Tyre&rdquo;.
+                </div>
+              ) : (
+                pickerResults.map((t) => (
+                  <button
+                    key={t._id}
+                    type="button"
+                    onClick={() => selectTyreForRow(pickingRowIdx, t, 'manual')}
+                    className="w-full text-left px-4 py-2.5 hover:bg-blue-50 transition flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900">{t.tyreName}</div>
+                      <div className="text-[11px] text-slate-500">
+                        PID: {t.pid || '-'} · Cat: {t.category || '-'} · Com: {t.comType || '-'} ·
+                        CT: {t.curingTime || '-'}
+                      </div>
+                    </div>
+                    <div className="text-xs font-bold text-slate-700 shrink-0">
+                      {t.greenTyreWeight} kg
+                    </div>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>

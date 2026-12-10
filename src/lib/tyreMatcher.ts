@@ -36,9 +36,11 @@ export interface ParsedMasterComponents {
 export interface RowMatchResult {
   row: ParsedWoRow;
   signature: string;
+  sizeDimensionLabel: string;
+  sameSizeTyres: TyreMasterDto[];
   matchedTyre: TyreMasterDto | null;
-  confidence: 'high' | 'medium' | 'none';
-  matchType: 'alias' | 'exact' | 'fuzzy' | 'manual' | 'new_tyre';
+  confidence: 'high' | 'none';
+  matchType: 'exact' | 'fuzzy' | 'manual' | 'new_tyre';
   score: number;
   candidates: MatchCandidate[];
   reason: string;
@@ -85,7 +87,7 @@ function extractEdcNumber(edcRaw: string): string {
 /**
  * Parse a Master Tyre Name into structured parts:
  * - SRT example: "10.00-20SM7.50-M12X-NUMA(FORTE)" ->
- *   size="10.00-20SM", rim="7.50", type="M12X", brand="NUMA", sidewall="FORTE"
+ *   size="100020SM", rim="7.50", type="M12X", brand="NUMA", sidewall="FORTE"
  * - POB example: "36X14X30SMP(NUMA)" ->
  *   size="36X14X30SM", rim="", type=comType("P5"), brand="NUMA", sidewall="P"
  */
@@ -108,7 +110,6 @@ export function parseMasterTyreName(
     let brand = srtMatch[4].trim();
     let sidewall = srtMatch[5].trim();
     const tail = srtMatch[6].trim();
-    // Handle patterns like "DTT(NITRO)PROTIRE" where brand is DTT and PROTIRE is trailing
     if (brand === 'DTT' && tail) {
       brand = `${brand} ${tail}`;
     }
@@ -155,6 +156,7 @@ export function buildRowSignature(row: ParsedWoRow): string {
 function extractSizeCore(sizeRaw: string): {
   fullCompact: string;
   dimPart: string;
+  dimVariants: string[];
   treadTokens: string[];
   hasAer: boolean;
 } {
@@ -162,13 +164,32 @@ function extractSizeCore(sizeRaw: string): {
   const hasAer = /\bAER\b|APERTURE|APPERTURE/.test(upper);
   const parts = upper.split(/\s+/).filter(Boolean);
   const dimPart = parts[0] || '';
+  const dimCompact = compact(dimPart);
   const treadTokens = parts.slice(1).filter((t) => t !== 'AER');
+
+  // e.g. for "31X10-20" -> ["31X1020", "31X10X20", "31X10"]
+  const basePairMatch = dimPart.match(/^([0-9./]+X[0-9./]+)[X-]/);
+  const dimVariants = Array.from(
+    new Set([
+      dimCompact,
+      dimCompact.replace(/^(\d+X\d+)(\d{2})$/, '$1X$2'),
+      compact(dimPart.replace('-', 'X')),
+      basePairMatch ? compact(basePairMatch[1]) : '',
+    ])
+  ).filter(Boolean);
+
   return {
     fullCompact: compact(upper),
     dimPart,
+    dimVariants,
     treadTokens,
     hasAer,
   };
+}
+
+function matchesSizePrefix(tyreNameCompact: string, dimVariants: string[]): boolean {
+  // Prefer exact/full dimension variants first, or base prefix (e.g. 31X10)
+  return dimVariants.some((dv) => tyreNameCompact.startsWith(dv) || tyreNameCompact.includes(dv));
 }
 
 function scoreMasterCandidate(
@@ -180,21 +201,10 @@ function scoreMasterCandidate(
   const tNameCompact = compact(tNameUpper);
   const comUpper = tyre.comType.toUpperCase();
 
-  const { fullCompact, dimPart, treadTokens, hasAer } = extractSizeCore(row.size);
+  const { fullCompact, dimPart, dimVariants, treadTokens, hasAer } = extractSizeCore(row.size);
   const dimCompact = compact(dimPart);
-  const dimVariants = Array.from(
-    new Set([
-      dimCompact,
-      dimCompact.replace(/^(\d+X\d+)(\d{2})$/, '$1X$2'),
-      compact(dimPart.replace('-', 'X')),
-    ])
-  ).filter(Boolean);
 
-  // Fast filter: dimension prefix MUST match
-  const dimMatched = dimVariants.some(
-    (dv) => tNameCompact.startsWith(dv) || tNameCompact.includes(dv)
-  );
-  if (!dimMatched) {
+  if (!matchesSizePrefix(tNameCompact, dimVariants)) {
     return { score: 0, reasons: [] };
   }
 
@@ -215,15 +225,20 @@ function scoreMasterCandidate(
       score += 22;
       reasons.push(`Size=${row.size}`);
     } else if (parsedMaster.size.startsWith(dimCompact)) {
-      // Same dimension, different tread (e.g. SM vs LUG) -> strong penalty
       score -= 22;
     }
   } else {
-    score += 10;
-    reasons.push('Size');
+    // Unstructured SKS/special: boost if full dimension matches
+    const strictDim = dimVariants.slice(0, 3);
+    if (strictDim.some((dv) => tNameCompact.startsWith(dv))) {
+      score += 14;
+      reasons.push(`Size=${dimPart}`);
+    } else {
+      score += 4;
+    }
   }
 
-  // 2. Rim check (exact parsed rim first, boundary-aware fallback)
+  // 2. Rim check
   if (woRimNorm) {
     if (parsedMaster.rim) {
       if (parsedMaster.rim === woRimNorm) {
@@ -246,7 +261,7 @@ function scoreMasterCandidate(
     }
   }
 
-  // 3. Type / Com Type check (e.g. M12X vs M124, P5 vs P9)
+  // 3. Type / Com Type check
   if (woType) {
     const typeBase = woType.replace(/[X4]$/, '');
     if (parsedMaster.type && parsedMaster.type === woType) {
@@ -263,7 +278,6 @@ function scoreMasterCandidate(
       score += 18;
       reasons.push(`Type=${woType}`);
     } else if (comUpper === typeBase) {
-      // Master Com type is base (e.g. M12) and parsed type didn't match exact suffix (e.g. M124 vs M12X)
       if (parsedMaster.type && parsedMaster.type !== woType) {
         score -= 10;
       } else {
@@ -274,7 +288,7 @@ function scoreMasterCandidate(
     }
   }
 
-  // 4. Brand check (exact word/paren match preferred over substring like NUMA vs NUMAPRIME)
+  // 4. Brand check
   if (brand) {
     const brandEsc = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const exactBrandRe = new RegExp(`(?<![A-Z0-9])${brandEsc}(?![A-Z0-9])`);
@@ -291,7 +305,7 @@ function scoreMasterCandidate(
     }
   }
 
-  // 5. Sidewall check (e.g. FORTE, PREMIUM, P, D)
+  // 5. Sidewall check
   if (sidewall) {
     if (parsedMaster.sidewall && parsedMaster.sidewall === sidewall) {
       score += 18;
@@ -315,7 +329,7 @@ function scoreMasterCandidate(
     score -= 6;
   }
 
-  // 6. Platform / Tread tokens (LUG, SM, RIB, ND1 -> ND, R4)
+  // 6. Platform / Tread tokens
   if (platform) {
     const platAlt = platform === 'NU' ? 'LUG' : platform.replace(/\d+$/, '');
     if (tNameUpper.includes(platform) || (platAlt && tNameUpper.includes(platAlt))) {
@@ -346,7 +360,7 @@ function scoreMasterCandidate(
       score += 22;
       reasons.push(`EDC ${edcNum}`);
     } else {
-      score -= 32;
+      score -= 35;
       reasons.push(`Missing EDC ${edcNum}`);
     }
   } else if (parsedMaster.edc || tNameUpper.includes('EDC ')) {
@@ -367,75 +381,66 @@ function scoreMasterCandidate(
 export function matchWorkOrderRows(
   rows: ParsedWoRow[],
   tyres: TyreMasterDto[],
-  aliases: AliasDto[]
+  _aliases: AliasDto[] = []
 ): RowMatchResult[] {
-  const tyreById = new Map(tyres.map((t) => [t._id, t]));
-  const aliasMap = new Map(aliases.map((a) => [a.signature, a]));
   const parsedCache = tyres.map((t) => ({
     tyre: t,
+    compactName: compact(t.tyreName),
     parsed: parseMasterTyreName(t.tyreName, t.comType),
   }));
 
   return rows.map((row) => {
     const signature = buildRowSignature(row);
-    const learned = aliasMap.get(signature);
-    if (learned) {
-      const target = tyreById.get(learned.tyreMasterId);
-      if (target) {
-        return {
-          row,
-          signature,
-          matchedTyre: target,
-          confidence: 'high',
-          matchType: 'alias',
-          score: 100,
-          candidates: [{ tyre: target, score: 100, reason: 'Saved mapping' }],
-          reason: 'Matched from saved mapping',
-        };
-      }
-    }
+    const { dimPart, dimVariants } = extractSizeCore(row.size);
 
-    const scored: MatchCandidate[] = [];
-    for (const { tyre, parsed } of parsedCache) {
+    // Find ALL tyres in Master matching this tyre's size (so user can easily pick if unmatched)
+    const sameSizeScored: MatchCandidate[] = [];
+    for (const { tyre, compactName, parsed } of parsedCache) {
+      if (!matchesSizePrefix(compactName, dimVariants)) continue;
       const { score, reasons } = scoreMasterCandidate(row, tyre, parsed);
-      if (score >= 25) {
-        scored.push({
-          tyre,
-          score,
-          reason: reasons.join(', '),
-        });
-      }
+      sameSizeScored.push({
+        tyre,
+        score,
+        reason: reasons.join(', ') || `Size ${dimPart}`,
+      });
     }
 
-    scored.sort((a, b) => b.score - a.score);
-    const top = scored.slice(0, 8);
+    sameSizeScored.sort((a, b) => b.score - a.score);
+    const sameSizeTyres = sameSizeScored.map((s) => s.tyre);
+    const top = sameSizeScored.slice(0, 12);
     const best = top[0];
 
     if (!best) {
       return {
         row,
         signature,
+        sizeDimensionLabel: dimPart || row.size,
+        sameSizeTyres: [],
         matchedTyre: null,
         confidence: 'none',
         matchType: 'manual',
         score: 0,
         candidates: [],
-        reason: 'No close match found in Master',
+        reason: 'Size not found in Master — pick manually or add new tyre',
       };
     }
 
-    const hasEdc = Boolean(extractEdcNumber(row.edc));
+    const edcNum = extractEdcNumber(row.edc);
     const edcMatchedInBest =
-      !hasEdc ||
-      best.tyre.tyreName.toUpperCase().includes(extractEdcNumber(row.edc));
+      !edcNum ||
+      best.tyre.tyreName.toUpperCase().includes(`EDC ${edcNum}`) ||
+      best.tyre.tyreName.toUpperCase().includes(`EDC${edcNum}`);
 
     const second = top[1];
     const closeTie = second && best.score - second.score <= 3 && best.score < 95;
 
+    // Only auto-match when Size, Rim, EDC, Type, Brand, Sidewall match cleanly!
     if (best.score >= 82 && edcMatchedInBest && !closeTie) {
       return {
         row,
         signature,
+        sizeDimensionLabel: dimPart || row.size,
+        sameSizeTyres,
         matchedTyre: best.tyre,
         confidence: 'high',
         matchType: best.score >= 95 ? 'exact' : 'fuzzy',
@@ -445,19 +450,25 @@ export function matchWorkOrderRows(
       };
     }
 
+    // Otherwise clearly mark as NOT MATCHED (matchedTyre = null) and let user pick from sameSizeTyres!
+    const missingParts: string[] = [];
+    if (!edcMatchedInBest) missingParts.push(`EDC ${edcNum}`);
+    if (closeTie) missingParts.push('multiple close variants');
+
     return {
       row,
       signature,
-      matchedTyre: edcMatchedInBest && best.score >= 60 ? best.tyre : null,
-      confidence: best.score >= 50 ? 'medium' : 'none',
-      matchType: 'fuzzy',
+      sizeDimensionLabel: dimPart || row.size,
+      sameSizeTyres,
+      matchedTyre: null,
+      confidence: 'none',
+      matchType: 'manual',
       score: best.score,
       candidates: top,
-      reason: !edcMatchedInBest
-        ? `EDC ${extractEdcNumber(row.edc)} not found in Master — confirm or add tyre`
-        : closeTie
-          ? 'Multiple close matches — please confirm'
-          : best.reason,
+      reason:
+        missingParts.length > 0
+          ? `Not Matched (${missingParts.join(', ')}) — select from ${sameSizeTyres.length} size match(es)`
+          : `Not Matched — select from ${sameSizeTyres.length} ${dimPart} tyres`,
     };
   });
 }
