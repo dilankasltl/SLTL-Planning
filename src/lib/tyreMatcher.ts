@@ -49,8 +49,13 @@ export interface RowMatchResult {
 }
 
 function cleanToken(val: string): string {
-  const s = String(val || '').trim().toUpperCase();
-  return s === '-' || s === 'N/A' || s === 'NONE' ? '' : s;
+  // Trim whitespace and leading/trailing dashes (e.g. "-P-" -> "P", "-" -> "")
+  const s = String(val || '')
+    .trim()
+    .replace(/^-+|-+$/g, '')
+    .trim()
+    .toUpperCase();
+  return !s || s === 'N/A' || s === 'NONE' ? '' : s;
 }
 
 function compact(val: string): string {
@@ -61,7 +66,8 @@ function compact(val: string): string {
 
 function normalizeRimNum(rimRaw: string): string {
   const r = cleanToken(rimRaw);
-  if (!r) return '';
+  // Ignore non-numeric rim values like "SM" in POB Work Orders
+  if (!r || !/\d/.test(r)) return '';
   const n = Number(r);
   if (!Number.isNaN(n) && n > 0) {
     return n.toFixed(2);
@@ -71,7 +77,7 @@ function normalizeRimNum(rimRaw: string): string {
 
 function formatRimVariants(rimRaw: string): string[] {
   const r = cleanToken(rimRaw);
-  if (!r) return [];
+  if (!r || !/\d/.test(r)) return [];
   const num = Number(r);
   if (!Number.isNaN(num) && num > 0) {
     return Array.from(new Set([num.toFixed(2), String(num), r]));
@@ -84,6 +90,18 @@ function extractEdcNumber(edcRaw: string): string {
   if (!cleaned) return '';
   const m = cleaned.match(/(\d+)/);
   return m ? m[1] : cleaned;
+}
+
+/**
+ * Normalize type string for 3 <-> 2 compound equivalence:
+ * e.g. "P13X" -> "P12X", "P33" -> "P32"
+ */
+function normalizeTypeForCompare(t: string): string {
+  const s = cleanToken(t);
+  if (!s) return '';
+  if (s.endsWith('3')) return `${s.slice(0, -1)}2`;
+  if (/3[X4]$/.test(s)) return `${s.slice(0, -2)}2${s.slice(-1)}`;
+  return s;
 }
 
 /**
@@ -162,17 +180,36 @@ function extractSizeCore(sizeRaw: string): {
   treadTokens: string[];
   hasAer: boolean;
 } {
-  const upper = String(sizeRaw || '').trim().toUpperCase();
+  // Strip parenthetical metric sizes like "(254/127-165)" in "10X5X61/2(254/127-165)SM"
+  const upper = String(sizeRaw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   const hasAer = /\bAER\b|APERTURE|APPERTURE/.test(upper);
   const parts = upper.split(/\s+/).filter(Boolean);
-  const dimPart = parts[0] || '';
-  const dimCompact = compact(dimPart);
-  const treadTokens = parts.slice(1).filter((t) => t !== 'AER');
 
-  // e.g. for "31X10-20" -> ["31X1020", "31X10X20", "31X10"]
-  const basePairMatch = dimPart.match(/^([0-9./]+X[0-9./]+)[X-]/);
+  // Extract dimension prefix before tread words (SM, LUG, RIB, ND1, R4, etc.)
+  const firstTok = parts[0] || '';
+  const dimTreadSplit = firstTok.match(
+    /^([0-9./X-]+?)(LUG|SM|ML|SAT|RIB|ND1|ND|R4|APW)$/
+  );
+  const dimPart = dimTreadSplit ? dimTreadSplit[1] : firstTok;
+  const splitTread = dimTreadSplit ? [dimTreadSplit[2]] : [];
+  const treadTokens = [...splitTread, ...parts.slice(1)].filter((t) => t !== 'AER');
+
+  const dimCompact = compact(dimPart);
+  const fullCompact = compact(`${dimPart}${treadTokens.join('')}`);
+
+  // For 3-part POB sizes like 10X5X61/2, keep the full 3-part prefix; for 31X10-20 allow 31X10
+  const parts3 = dimPart.match(/^([0-9/]+X[0-9/]+X[0-9/]+)$/);
+  const basePairMatch = !parts3 ? dimPart.match(/^([0-9./]+X[0-9./]+)[X-]/) : null;
+
   const dimVariants = Array.from(
     new Set([
+      fullCompact,
       dimCompact,
       dimCompact.replace(/^(\d+X\d+)(\d{2})$/, '$1X$2'),
       compact(dimPart.replace('-', 'X')),
@@ -181,7 +218,7 @@ function extractSizeCore(sizeRaw: string): {
   ).filter(Boolean);
 
   return {
-    fullCompact: compact(upper),
+    fullCompact,
     dimPart,
     dimVariants,
     treadTokens,
@@ -190,8 +227,97 @@ function extractSizeCore(sizeRaw: string): {
 }
 
 function matchesSizePrefix(tyreNameCompact: string, dimVariants: string[]): boolean {
-  // Prefer exact/full dimension variants first, or base prefix (e.g. 31X10)
-  return dimVariants.some((dv) => tyreNameCompact.startsWith(dv) || tyreNameCompact.includes(dv));
+  return dimVariants.some(
+    (dv) => tyreNameCompact.startsWith(dv) || tyreNameCompact.includes(dv)
+  );
+}
+
+function matchesWoType(
+  tyre: TyreMasterDto,
+  parsed: ParsedMasterComponents,
+  woTypeRaw: string
+): boolean {
+  const woType = cleanToken(woTypeRaw);
+  if (!woType) return true;
+  const woTypeNorm = normalizeTypeForCompare(woType);
+  const typeBase = woType.replace(/[X4]$/, '');
+  const typeBaseNorm = normalizeTypeForCompare(typeBase);
+  const comUpper = cleanToken(tyre.comType);
+  const tNameUpper = tyre.tyreName.toUpperCase();
+
+  // P5N (non-marking P5) matches Master Com type NM (e.g. 10X5X61/2SMP(TOTALSOURCE)NM)
+  if (woType === 'P5N' && (comUpper === 'NM' || comUpper === 'P5N')) {
+    return true;
+  }
+
+  if (parsed.type) {
+    const pNorm = normalizeTypeForCompare(parsed.type);
+    if (
+      parsed.type === woType ||
+      parsed.type === typeBase ||
+      pNorm === woTypeNorm ||
+      pNorm === typeBaseNorm
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    comUpper === woType ||
+    comUpper === typeBase ||
+    comUpper === woTypeNorm ||
+    comUpper === typeBaseNorm
+  ) {
+    return true;
+  }
+
+  const escWo = woType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`(?<![A-Z0-9])${escWo}(?![A-Z0-9])`).test(tNameUpper)) {
+    return true;
+  }
+  return false;
+}
+
+function matchesWoBrand(
+  tyre: TyreMasterDto,
+  parsed: ParsedMasterComponents,
+  woBrandRaw: string
+): boolean {
+  const brand = cleanToken(woBrandRaw);
+  if (!brand) return true;
+  const brandCompact = compact(brand);
+  const parsedBrandCompact = compact(parsed.brand);
+  const tNameUpper = tyre.tyreName.toUpperCase();
+  const tNameCompact = compact(tNameUpper);
+
+  // Word-boundary match or compacted match (so "TOTAL SOURCE" matches "TOTALSOURCE")
+  const esc = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactRe = new RegExp(`(?<![A-Z0-9])${esc}(?![A-Z0-9])`);
+  const escCompact = brandCompact.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactCompactRe = new RegExp(`(?<![A-Z0-9])${escCompact}(?![A-Z0-9])`);
+
+  if (
+    parsedBrandCompact === brandCompact ||
+    (parsed.brand && exactRe.test(parsed.brand)) ||
+    exactCompactRe.test(parsedBrandCompact)
+  ) {
+    return true;
+  }
+
+  if (
+    tNameUpper.includes(`(${brand})`) ||
+    exactRe.test(tNameUpper) ||
+    exactCompactRe.test(tNameCompact)
+  ) {
+    return true;
+  }
+
+  // Handle common TS <-> TOTALSOURCE alias in Master
+  if (brandCompact === 'TOTALSOURCE') {
+    return /\bTS\b|\(TS\)/.test(tNameUpper) || parsedBrandCompact === 'TS';
+  }
+
+  return false;
 }
 
 function scoreMasterCandidate(
@@ -201,9 +327,11 @@ function scoreMasterCandidate(
 ): { score: number; reasons: string[] } {
   const tNameUpper = tyre.tyreName.toUpperCase();
   const tNameCompact = compact(tNameUpper);
-  const comUpper = tyre.comType.toUpperCase();
+  const comUpper = cleanToken(tyre.comType);
 
-  const { fullCompact, dimPart, dimVariants, treadTokens, hasAer } = extractSizeCore(row.size);
+  const { fullCompact, dimPart, dimVariants, treadTokens, hasAer } = extractSizeCore(
+    row.size
+  );
   const dimCompact = compact(dimPart);
 
   if (!matchesSizePrefix(tNameCompact, dimVariants)) {
@@ -218,21 +346,21 @@ function scoreMasterCandidate(
   const edcNum = extractEdcNumber(row.edc);
   const platform = cleanToken(row.platform);
   const woType = cleanToken(row.type);
+  const woTypeNorm = normalizeTypeForCompare(woType);
   const brand = cleanToken(row.brand);
+  const brandCompact = compact(brand);
   const sidewall = cleanToken(row.sidewall);
 
   // 1. Structured Size check (e.g. "10.00-20SM" vs "10.00-20LUG")
   if (parsedMaster.size) {
     if (parsedMaster.size === fullCompact) {
       score += 22;
-      reasons.push(`Size=${row.size}`);
+      reasons.push(`Size=${dimPart}`);
     } else if (parsedMaster.size.startsWith(dimCompact)) {
       score -= 22;
     }
   } else {
-    // Unstructured SKS/special: boost if full dimension matches
-    const strictDim = dimVariants.slice(0, 3);
-    if (strictDim.some((dv) => tNameCompact.startsWith(dv))) {
+    if (tNameCompact.startsWith(fullCompact) || tNameCompact.startsWith(dimCompact)) {
       score += 14;
       reasons.push(`Size=${dimPart}`);
     } else {
@@ -263,51 +391,70 @@ function scoreMasterCandidate(
     }
   }
 
-  // 3. Type / Com Type check
+  // 3. Type / Com Type check (including P12X <-> P13X/P12 and P5N <-> NM)
   if (woType) {
     const typeBase = woType.replace(/[X4]$/, '');
-    if (parsedMaster.type && parsedMaster.type === woType) {
+    const typeBaseNorm = normalizeTypeForCompare(typeBase);
+    const parsedTypeNorm = normalizeTypeForCompare(parsedMaster.type);
+
+    if (parsedMaster.type && (parsedMaster.type === woType || parsedTypeNorm === woTypeNorm)) {
       score += 22;
       reasons.push(`Type=${woType}`);
-    } else if (comUpper === woType) {
+    } else if (woType === 'P5N' && (comUpper === 'NM' || comUpper === 'P5N')) {
       score += 20;
       reasons.push(`ComType=${tyre.comType}`);
     } else if (
-      new RegExp(`(?<![A-Z0-9])${woType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Z0-9])`).test(
-        tNameUpper
-      )
+      comUpper === woType ||
+      comUpper === woTypeNorm ||
+      comUpper === typeBase ||
+      comUpper === typeBaseNorm
+    ) {
+      score += 20;
+      reasons.push(`ComType=${tyre.comType}`);
+    } else if (
+      new RegExp(
+        `(?<![A-Z0-9])${woType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Z0-9])`
+      ).test(tNameUpper)
     ) {
       score += 18;
       reasons.push(`Type=${woType}`);
-    } else if (comUpper === typeBase) {
-      if (parsedMaster.type && parsedMaster.type !== woType) {
-        score -= 10;
-      } else {
-        score += 12;
-      }
     } else {
       score -= 20;
     }
   }
 
-  // 4. Brand check
+  // 4. Brand check (compacted exact match preferred: "TOTAL SOURCE" == "TOTALSOURCE")
   if (brand) {
-    const brandEsc = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const exactBrandRe = new RegExp(`(?<![A-Z0-9])${brandEsc}(?![A-Z0-9])`);
-    if (parsedMaster.brand === brand || exactBrandRe.test(parsedMaster.brand)) {
+    const parsedBrandCompact = compact(parsedMaster.brand);
+    const esc = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const exactBrandRe = new RegExp(`(?<![A-Z0-9])${esc}(?![A-Z0-9])`);
+    const escCompact = brandCompact.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const exactCompactRe = new RegExp(`(?<![A-Z0-9])${escCompact}(?![A-Z0-9])`);
+
+    if (parsedBrandCompact === brandCompact || exactBrandRe.test(parsedMaster.brand)) {
       score += 20;
       reasons.push(`Brand=${brand}`);
-    } else if (tNameUpper.includes(`(${brand})`) || exactBrandRe.test(tNameUpper)) {
+    } else if (
+      exactCompactRe.test(tNameCompact) ||
+      tNameUpper.includes(`(${brand})`) ||
+      exactBrandRe.test(tNameUpper)
+    ) {
       score += 18;
       reasons.push(`Brand=${brand}`);
-    } else if (tNameUpper.includes(brand)) {
+    } else if (
+      brandCompact === 'TOTALSOURCE' &&
+      (parsedBrandCompact === 'TS' || /\bTS\b|\(TS\)/.test(tNameUpper))
+    ) {
+      score += 12;
+      reasons.push('Brand=TS');
+    } else if (tNameCompact.includes(brandCompact)) {
       score += 8;
     } else {
       score -= 24;
     }
   }
 
-  // 5. Sidewall check
+  // 5. Sidewall check ("-P-" already cleaned to "P")
   if (sidewall) {
     if (parsedMaster.sidewall && parsedMaster.sidewall === sidewall) {
       score += 18;
@@ -369,60 +516,19 @@ function scoreMasterCandidate(
     score -= 15;
   }
 
-  // 9. Slight tie-breakers
+  // 9. Slight tie-breakers (don't penalize NM if WO type itself is NM or ends in N like P5N)
+  const isWoNm = woType === 'NM' || woType === 'P5N' || woType.includes('N');
   if (tNameUpper.includes('NO GRADE MARK') && !row.remarks.toUpperCase().includes('GRADE')) {
     score -= 2;
   }
-  if (/\bNM\b/.test(tNameUpper) && woType !== 'NM' && !woType.includes('N')) {
+  if (/\bNM\b/.test(tNameUpper) && !isWoNm) {
     score -= 12;
+  }
+  if (/\bEUDR\b/.test(tNameUpper) && !row.remarks.toUpperCase().includes('EUDR')) {
+    score -= 6;
   }
 
   return { score, reasons };
-}
-
-function matchesWoType(
-  tyre: TyreMasterDto,
-  parsed: ParsedMasterComponents,
-  woTypeRaw: string
-): boolean {
-  const woType = cleanToken(woTypeRaw);
-  if (!woType) return true;
-  const typeBase = woType.replace(/[X4]$/, '');
-  const typeBaseAlt2 = typeBase.endsWith('3') ? `${typeBase.slice(0, -1)}2` : '';
-  const comUpper = cleanToken(tyre.comType);
-  const tNameUpper = tyre.tyreName.toUpperCase();
-
-  if (parsed.type && (parsed.type === woType || parsed.type === typeBase)) {
-    return true;
-  }
-  if (
-    comUpper === woType ||
-    comUpper === typeBase ||
-    (typeBaseAlt2 && comUpper === typeBaseAlt2)
-  ) {
-    return true;
-  }
-  const escWo = woType.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (new RegExp(`(?<![A-Z0-9])${escWo}(?![A-Z0-9])`).test(tNameUpper)) {
-    return true;
-  }
-  return false;
-}
-
-function matchesWoBrand(
-  tyre: TyreMasterDto,
-  parsed: ParsedMasterComponents,
-  woBrandRaw: string
-): boolean {
-  const brand = cleanToken(woBrandRaw);
-  if (!brand) return true;
-  const esc = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const exactRe = new RegExp(`(?<![A-Z0-9])${esc}(?![A-Z0-9])`);
-  if (parsed.brand && (parsed.brand === brand || exactRe.test(parsed.brand))) {
-    return true;
-  }
-  const tNameUpper = tyre.tyreName.toUpperCase();
-  return tNameUpper.includes(`(${brand})`) || exactRe.test(tNameUpper);
 }
 
 export function matchWorkOrderRows(
@@ -440,7 +546,6 @@ export function matchWorkOrderRows(
     const signature = buildRowSignature(row);
     const { dimPart, dimVariants } = extractSizeCore(row.size);
 
-    // Find ALL tyres in Master matching Size, Size+Type, and Size+Type+Brand
     const sameSizeScored: {
       tyre: TyreMasterDto;
       score: number;
@@ -448,6 +553,7 @@ export function matchWorkOrderRows(
       typeMatched: boolean;
       brandMatched: boolean;
     }[] = [];
+
     for (const { tyre, compactName, parsed } of parsedCache) {
       if (!matchesSizePrefix(compactName, dimVariants)) continue;
       const { score, reasons } = scoreMasterCandidate(row, tyre, parsed);
@@ -493,12 +599,19 @@ export function matchWorkOrderRows(
       !edcNum ||
       best.tyre.tyreName.toUpperCase().includes(`EDC ${edcNum}`) ||
       best.tyre.tyreName.toUpperCase().includes(`EDC${edcNum}`);
+    const brandMatchedInBest = !cleanToken(row.brand) || best.brandMatched;
+    const typeMatchedInBest = !cleanToken(row.type) || best.typeMatched;
 
     const second = top[1];
     const closeTie = second && best.score - second.score <= 3 && best.score < 95;
 
-    // Only auto-match when Size, Rim, EDC, Type, Brand, Sidewall match cleanly!
-    if (best.score >= 82 && edcMatchedInBest && !closeTie) {
+    if (
+      best.score >= 82 &&
+      edcMatchedInBest &&
+      brandMatchedInBest &&
+      typeMatchedInBest &&
+      !closeTie
+    ) {
       return {
         row,
         signature,
@@ -515,9 +628,10 @@ export function matchWorkOrderRows(
       };
     }
 
-    // Otherwise clearly mark as NOT MATCHED (matchedTyre = null) and let user pick!
     const missingParts: string[] = [];
     if (!edcMatchedInBest) missingParts.push(`EDC ${edcNum}`);
+    if (!brandMatchedInBest) missingParts.push(`Brand ${cleanToken(row.brand)}`);
+    if (!typeMatchedInBest) missingParts.push(`Type ${cleanToken(row.type)}`);
     if (closeTie) missingParts.push('multiple close variants');
 
     const preferredCount =
