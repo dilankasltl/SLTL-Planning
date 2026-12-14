@@ -39,6 +39,7 @@ export interface RowMatchResult {
   sizeDimensionLabel: string;
   sameSizeTyres: TyreMasterDto[];
   sameSizeAndTypeTyres: TyreMasterDto[];
+  sameSizeTypeBrandTyres: TyreMasterDto[];
   matchedTyre: TyreMasterDto | null;
   confidence: 'high' | 'none';
   matchType: 'exact' | 'fuzzy' | 'manual' | 'new_tyre';
@@ -408,6 +409,22 @@ function matchesWoType(
   return false;
 }
 
+function matchesWoBrand(
+  tyre: TyreMasterDto,
+  parsed: ParsedMasterComponents,
+  woBrandRaw: string
+): boolean {
+  const brand = cleanToken(woBrandRaw);
+  if (!brand) return true;
+  const esc = brand.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactRe = new RegExp(`(?<![A-Z0-9])${esc}(?![A-Z0-9])`);
+  if (parsed.brand && (parsed.brand === brand || exactRe.test(parsed.brand))) {
+    return true;
+  }
+  const tNameUpper = tyre.tyreName.toUpperCase();
+  return tNameUpper.includes(`(${brand})`) || exactRe.test(tNameUpper);
+}
+
 export function matchWorkOrderRows(
   rows: ParsedWoRow[],
   tyres: TyreMasterDto[],
@@ -423,12 +440,13 @@ export function matchWorkOrderRows(
     const signature = buildRowSignature(row);
     const { dimPart, dimVariants } = extractSizeCore(row.size);
 
-    // Find ALL tyres in Master matching this tyre's size (and also Size + Type)
+    // Find ALL tyres in Master matching Size, Size+Type, and Size+Type+Brand
     const sameSizeScored: {
       tyre: TyreMasterDto;
       score: number;
       reason: string;
       typeMatched: boolean;
+      brandMatched: boolean;
     }[] = [];
     for (const { tyre, compactName, parsed } of parsedCache) {
       if (!matchesSizePrefix(compactName, dimVariants)) continue;
@@ -438,6 +456,7 @@ export function matchWorkOrderRows(
         score,
         reason: reasons.join(', ') || `Size ${dimPart}`,
         typeMatched: matchesWoType(tyre, parsed, row.type),
+        brandMatched: matchesWoBrand(tyre, parsed, row.brand),
       });
     }
 
@@ -445,6 +464,9 @@ export function matchWorkOrderRows(
     const sameSizeTyres = sameSizeScored.map((s) => s.tyre);
     const sameSizeAndTypeTyres = sameSizeScored
       .filter((s) => s.typeMatched)
+      .map((s) => s.tyre);
+    const sameSizeTypeBrandTyres = sameSizeScored
+      .filter((s) => s.typeMatched && s.brandMatched)
       .map((s) => s.tyre);
     const top = sameSizeScored.slice(0, 12);
     const best = top[0];
@@ -456,6 +478,7 @@ export function matchWorkOrderRows(
         sizeDimensionLabel: dimPart || row.size,
         sameSizeTyres: [],
         sameSizeAndTypeTyres: [],
+        sameSizeTypeBrandTyres: [],
         matchedTyre: null,
         confidence: 'none',
         matchType: 'manual',
@@ -482,6 +505,7 @@ export function matchWorkOrderRows(
         sizeDimensionLabel: dimPart || row.size,
         sameSizeTyres,
         sameSizeAndTypeTyres,
+        sameSizeTypeBrandTyres,
         matchedTyre: best.tyre,
         confidence: 'high',
         matchType: best.score >= 95 ? 'exact' : 'fuzzy',
@@ -497,9 +521,11 @@ export function matchWorkOrderRows(
     if (closeTie) missingParts.push('multiple close variants');
 
     const preferredCount =
-      sameSizeAndTypeTyres.length > 0
-        ? sameSizeAndTypeTyres.length
-        : sameSizeTyres.length;
+      sameSizeTypeBrandTyres.length > 0
+        ? sameSizeTypeBrandTyres.length
+        : sameSizeAndTypeTyres.length > 0
+          ? sameSizeAndTypeTyres.length
+          : sameSizeTyres.length;
 
     return {
       row,
@@ -507,6 +533,7 @@ export function matchWorkOrderRows(
       sizeDimensionLabel: dimPart || row.size,
       sameSizeTyres,
       sameSizeAndTypeTyres,
+      sameSizeTypeBrandTyres,
       matchedTyre: null,
       confidence: 'none',
       matchType: 'manual',
@@ -514,7 +541,7 @@ export function matchWorkOrderRows(
       candidates: top,
       reason:
         missingParts.length > 0
-          ? `Not Matched (${missingParts.join(', ')}) — ${preferredCount} Size+Type match(es)`
+          ? `Not Matched (${missingParts.join(', ')}) — ${preferredCount} option(s)`
           : `Not Matched — ${preferredCount} matching option(s)`,
     };
   });

@@ -96,9 +96,13 @@ export function App() {
       {/* Top Navbar */}
       <header className="sticky top-0 z-40 bg-gradient-to-r from-slate-950 via-slate-900 to-slate-950 text-white border-b border-slate-800/90 shadow-md">
         <div className="max-w-[1700px] mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-500 text-slate-950 font-black flex items-center justify-center text-sm tracking-tight shadow-sm">
-              SLTL
+          <div className="flex items-center gap-3.5">
+            <div className="rounded-xl bg-white px-3 py-1.5 shadow-sm flex items-center shrink-0">
+              <img
+                src="/logo.png"
+                alt="TVS SUN-TWS"
+                className="h-7 sm:h-8 w-auto object-contain"
+              />
             </div>
             <div>
               <h1 className="text-base sm:text-lg font-bold leading-tight tracking-tight">

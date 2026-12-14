@@ -53,7 +53,9 @@ export function UploadWorkOrderModal({
 
   // Picker modal state for changing/picking a row's tyre
   const [pickingRowIdx, setPickingRowIdx] = useState<number | null>(null);
-  const [pickerScope, setPickerScope] = useState<'size_type' | 'same_size' | 'all'>('size_type');
+  const [pickerScope, setPickerScope] = useState<
+    'size_type_brand' | 'size_type' | 'same_size' | 'all'
+  >('size_type_brand');
   const [pickerSearch, setPickerSearch] = useState('');
 
   // Quick-add new Master tyre modal state
@@ -69,7 +71,9 @@ export function UploadWorkOrderModal({
     if (pickingRowIdx === null) return [];
     const rowMatch = matches[pickingRowIdx];
     let baseList = tyres;
-    if (pickerScope === 'size_type' && rowMatch) {
+    if (pickerScope === 'size_type_brand' && rowMatch) {
+      baseList = rowMatch.sameSizeTypeBrandTyres;
+    } else if (pickerScope === 'size_type' && rowMatch) {
       baseList = rowMatch.sameSizeAndTypeTyres;
     } else if (pickerScope === 'same_size' && rowMatch) {
       baseList = rowMatch.sameSizeTyres;
@@ -101,7 +105,7 @@ export function UploadWorkOrderModal({
     setParseError('');
     setSaveError('');
     setPickingRowIdx(null);
-    setPickerScope('size_type');
+    setPickerScope('size_type_brand');
     setPickerSearch('');
     setNewTyreRowIdx(null);
   }
@@ -484,13 +488,17 @@ export function UploadWorkOrderModal({
                                   <div className="space-y-1.5">
                                     {(() => {
                                       const quickList =
-                                        m.sameSizeAndTypeTyres.length > 0
-                                          ? m.sameSizeAndTypeTyres
-                                          : m.sameSizeTyres;
+                                        m.sameSizeTypeBrandTyres.length > 0
+                                          ? m.sameSizeTypeBrandTyres
+                                          : m.sameSizeAndTypeTyres.length > 0
+                                            ? m.sameSizeAndTypeTyres
+                                            : m.sameSizeTyres;
                                       const quickLabel =
-                                        m.sameSizeAndTypeTyres.length > 0
-                                          ? `${m.sizeDimensionLabel} + ${m.row.type}`
-                                          : m.sizeDimensionLabel;
+                                        m.sameSizeTypeBrandTyres.length > 0
+                                          ? `${m.sizeDimensionLabel} + ${m.row.type} + ${m.row.brand}`
+                                          : m.sameSizeAndTypeTyres.length > 0
+                                            ? `${m.sizeDimensionLabel} + ${m.row.type}`
+                                            : m.sizeDimensionLabel;
                                       return (
                                         <>
                                           <div className="text-red-700 font-semibold">
@@ -531,11 +539,13 @@ export function UploadWorkOrderModal({
                                     onClick={() => {
                                       setPickingRowIdx(idx);
                                       setPickerScope(
-                                        m.sameSizeAndTypeTyres.length > 0
-                                          ? 'size_type'
-                                          : m.sameSizeTyres.length > 0
-                                            ? 'same_size'
-                                            : 'all'
+                                        m.sameSizeTypeBrandTyres.length > 0
+                                          ? 'size_type_brand'
+                                          : m.sameSizeAndTypeTyres.length > 0
+                                            ? 'size_type'
+                                            : m.sameSizeTyres.length > 0
+                                              ? 'same_size'
+                                              : 'all'
                                       );
                                       setPickerSearch('');
                                     }}
@@ -543,9 +553,11 @@ export function UploadWorkOrderModal({
                                   >
                                     {(() => {
                                       const cnt =
-                                        m.sameSizeAndTypeTyres.length > 0
-                                          ? m.sameSizeAndTypeTyres.length
-                                          : m.sameSizeTyres.length;
+                                        m.sameSizeTypeBrandTyres.length > 0
+                                          ? m.sameSizeTypeBrandTyres.length
+                                          : m.sameSizeAndTypeTyres.length > 0
+                                            ? m.sameSizeAndTypeTyres.length
+                                            : m.sameSizeTyres.length;
                                       return m.matchedTyre
                                         ? `Change${cnt ? ` (${cnt})` : ''}`
                                         : `Browse (${cnt})`;
@@ -630,11 +642,22 @@ export function UploadWorkOrderModal({
             {/* Scope Tabs: Same Size vs All Master */}
             <div className="px-4 pt-3 pb-2 border-b border-slate-200 bg-slate-50 space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="inline-flex rounded-lg bg-slate-200 p-0.5 text-xs">
+                <div className="inline-flex rounded-lg bg-slate-200 p-0.5 text-xs flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setPickerScope('size_type_brand')}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition ${
+                      pickerScope === 'size_type_brand'
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Size + Type + Brand ({activePickerRow.sameSizeTypeBrandTyres.length})
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPickerScope('size_type')}
-                    className={`rounded-md px-3 py-1 font-semibold transition ${
+                    className={`rounded-md px-2.5 py-1 font-semibold transition ${
                       pickerScope === 'size_type'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -645,7 +668,7 @@ export function UploadWorkOrderModal({
                   <button
                     type="button"
                     onClick={() => setPickerScope('same_size')}
-                    className={`rounded-md px-3 py-1 font-semibold transition ${
+                    className={`rounded-md px-2.5 py-1 font-semibold transition ${
                       pickerScope === 'same_size'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
@@ -656,7 +679,7 @@ export function UploadWorkOrderModal({
                   <button
                     type="button"
                     onClick={() => setPickerScope('all')}
-                    className={`rounded-md px-3 py-1 font-semibold transition ${
+                    className={`rounded-md px-2.5 py-1 font-semibold transition ${
                       pickerScope === 'all'
                         ? 'bg-white text-slate-900 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
