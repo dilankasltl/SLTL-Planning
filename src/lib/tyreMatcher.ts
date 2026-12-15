@@ -480,7 +480,12 @@ function scoreMasterCandidate(
 
   // 6. Platform / Tread tokens
   if (platform) {
-    const platAlt = platform === 'NU' ? 'LUG' : platform.replace(/\d+$/, '');
+    const platAlt =
+      platform === 'NU'
+        ? 'LUG'
+        : platform === 'SMOOTH'
+          ? 'SM'
+          : platform.replace(/\d+$/, '');
     if (tNameUpper.includes(platform) || (platAlt && tNameUpper.includes(platAlt))) {
       score += 6;
     }
